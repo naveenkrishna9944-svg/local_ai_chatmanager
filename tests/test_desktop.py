@@ -1,0 +1,98 @@
+import queue
+import sqlite3
+import time
+import tkinter as tk
+
+import pytest
+
+from assistant.desktop import DesktopBackend, GemmaDesktopApp, _create_app_icon, _prepare_windows
+from fakes import FakeLLM
+
+
+def _drain(q: queue.Queue, expected_kinds: set[str], timeout: float = 5.0) -> list[tuple[str, object]]:
+    import time
+
+    events = []
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            item = q.get(timeout=0.05)
+        except queue.Empty:
+            if any(k in expected_kinds for k, _ in events):
+                break
+            continue
+        events.append(item)
+        if item[0] in expected_kinds:
+            break
+    return events
+
+
+def test_desktop_backend_chat_notes_settings_and_reset(tmp_path):
+    llm = FakeLLM([
+        '```tool\n{"name": "save_note", "arguments": {"text": "desk code 99", "tags": "office"}}\n```',
+        "Saved your desk code.",
+    ])
+    backend = DesktopBackend(llm=llm, data_dir=tmp_path)
+    state = backend.start()
+    try:
+        assert state["model"] == "fake"
+        assert [t["name"] for t in state["tools"]] == ["save_note", "list_notes", "search_notes"]
+
+        backend.send_message("remember desk code 99")
+        ev = _drain(backend.events, {"chat_done", "chat_error"})
+        kinds = [k for k, _ in ev]
+        assert "chat_tool_call" in kinds
+        assert "chat_tool_result" in kinds
+        assert "chat_token" in kinds
+        done = dict(ev)["chat_done"]
+        assert done["reply"] == "Saved your desk code."
+        assert done["used_tools"] is True
+
+        backend.add_note("milk and coffee", "groceries")
+        ev_add = _drain(backend.events, {"note_added", "note_add_error"})
+        assert ev_add[-1][0] == "note_added"
+
+        backend.fetch_notes("coffee")
+        ev_search = _drain(backend.events, {"notes_loaded"})
+        notes = ev_search[-1][1]["notes"]
+        assert len(notes) == 1 and notes[0]["text"] == "milk and coffee"
+
+        backend.update_settings(preset="creative", memory="long")
+        ev_set = _drain(backend.events, {"settings_updated"})
+        assert ev_set[-1][1]["settings"]["num_ctx"] == 8192
+
+        backend.reset_chat()
+        ev_reset = _drain(backend.events, {"chat_reset"})
+        assert ev_reset[-1][1]["context"]["exchanges"] == 0
+        # notes survive chat reset
+        assert sqlite3.connect(tmp_path / "notes.db").execute("select count(*) from notes").fetchone()[0] == 2
+    finally:
+        backend.shutdown()
+
+
+def test_desktop_gui_smoke(tmp_path):
+    llm = FakeLLM(["Hello from Gemma!"])
+    backend = DesktopBackend(llm=llm, data_dir=tmp_path)
+    state = backend.start()
+    try:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            pytest.skip(f"No display available for Tk GUI test: {exc}")
+        app = GemmaDesktopApp(root, backend, state)
+        assert app._app_icon is not None
+        root.update()
+        app._toggle_theme()
+        app._open_settings()
+        root.update()
+        app._submit_text("hi")
+        for _ in range(80):
+            root.update()
+            if not app.streaming:
+                break
+            time.sleep(0.03)
+        assert "Hello from Gemma!" in app.chat_text.get("1.0", "end")
+        app._on_close()
+    finally:
+        backend.shutdown()

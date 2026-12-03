@@ -1,16 +1,21 @@
-﻿<#
+<#
  One command to run everything on Windows:
 
      powershell -ExecutionPolicy Bypass -File .\run.ps1
 
  Options:  -Model gemma3n:e2b   which Ollama model tag to use
-           -Api                 start the HTTP API instead of the terminal chat
+           -App                 start the standalone Desktop App (no browser)
+           -Ui                  start the friendly Web UI and open your browser
+           -Api                 start the HTTP API (also serves the Web UI at /)
            -Fresh               ignore the saved conversation
  It: finds Python 3.10+, creates .venv, installs packages, checks Ollama,
  pulls the model if missing, then starts the assistant.
 #>
 param(
     [string]$Model = "gemma3n:e2b",
+    [Alias("Desktop")]
+    [switch]$App,
+    [switch]$Ui,
     [switch]$Api,
     [switch]$Fresh
 )
@@ -34,7 +39,7 @@ if (-not (Test-Path ".venv\Scripts\python.exe")) {
     if ($LASTEXITCODE -ne 0) { Fail "Could not create .venv" }
 }
 $venvPy = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
-$req = if ($Api) { "requirements-api.txt" } else { "requirements.txt" }
+$req = if ($Api -or $Ui) { "requirements-api.txt" } else { "requirements.txt" }
 Write-Host "Installing packages ($req)..."
 & $venvPy -m pip install -q -r $req
 if ($LASTEXITCODE -ne 0) { Fail "pip install failed" }
@@ -61,10 +66,14 @@ if ($installed -notmatch [regex]::Escape($Model)) {
 
 # 5. Go ---------------------------------------------------------------------------------
 $env:GEMMA_MODEL = $Model
-if ($Api) {
-    Write-Host "API on http://127.0.0.1:8000  (docs at /docs)"
-    & $venvPy -m assistant.api
+$extra = @(); if ($Fresh) { $extra += "--fresh" }
+if ($App) {
+    & $venvPy -m assistant.desktop --model $Model @extra
+} elseif ($Ui) {
+    & $venvPy -m assistant.ui --model $Model @extra
+} elseif ($Api) {
+    Write-Host "API & Web UI on http://127.0.0.1:8000  (docs at /docs)"
+    & $venvPy -m assistant.api --model $Model @extra
 } else {
-    $extra = @(); if ($Fresh) { $extra += "--fresh" }
     & $venvPy -m assistant.chat --model $Model @extra
 }

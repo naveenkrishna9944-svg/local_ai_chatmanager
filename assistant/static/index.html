@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gemma Notes Assistant</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">G</div>
+        <div class="brand-text">
+          <div class="brand-title">Gemma Notes</div>
+          <div class="brand-sub">
+            <span id="status-dot" class="status-dot checking" title="Checking Ollama..."></span>
+            <span id="model-label">Local assistant</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="context-pill" class="pill-btn" type="button" title="View context budget & memory summary">
+          <span class="pill-label">Memory</span>
+          <span id="context-text">0 / 4096</span>
+        </button>
+
+        <button id="notes-toggle-btn" class="icon-btn mobile-only" type="button" title="Toggle Notes panel" aria-label="Toggle Notes panel">
+          Notes <span id="notes-count-mobile" class="badge">0</span>
+        </button>
+
+        <button id="settings-btn" class="ghost-btn" type="button" title="Tuning, memory & MCP tools">
+          Settings
+        </button>
+
+        <button id="theme-btn" class="ghost-btn" type="button" title="Switch light / dark theme" aria-label="Toggle theme">
+          Theme
+        </button>
+
+        <button id="reset-btn" class="ghost-btn danger-hover" type="button" title="Start a fresh conversation (keeps saved notes)">
+          New chat
+        </button>
+      </div>
+    </header>
+
+    <!-- Ollama Status Banner (hidden when OK) -->
+    <div id="ollama-banner" class="banner hidden" role="alert">
+      <div class="banner-body">
+        <strong id="ollama-banner-title">Ollama needs attention</strong>
+        <span id="ollama-banner-msg"></span>
+      </div>
+      <button id="ollama-recheck-btn" class="small-btn" type="button">Recheck</button>
+    </div>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <!-- Chat Column -->
+      <main class="chat-pane">
+        <div id="chat-scroll" class="chat-scroll">
+          <!-- Empty State -->
+          <section id="empty-state" class="empty-state">
+            <div class="empty-badge">100% Local &bull; Powered by Ollama &amp; MCP</div>
+            <h1>Hi! What would you like to remember or look up?</h1>
+            <p>
+              Chat privately with <strong id="empty-model-name">Gemma</strong> on your own laptop.
+              Saved notes live in SQLite via MCP and stay safe even when you clear the chat.
+            </p>
+            <div class="starter-grid">
+              <button class="starter-chip" type="button" data-prompt="Remember that my dentist appointment is next Tuesday at 10am">
+                <span class="chip-title">Save a note</span>
+                <span class="chip-sub">"Remember that my dentist appointment is next Tuesday at 10am"</span>
+              </button>
+              <button class="starter-chip" type="button" data-prompt="Show all my notes">
+                <span class="chip-title">Browse notes</span>
+                <span class="chip-sub">"Show all my notes"</span>
+              </button>
+              <button class="starter-chip" type="button" data-prompt="What notes do I have about passwords or codes?">
+                <span class="chip-title">Search notes</span>
+                <span class="chip-sub">"What notes do I have about passwords or codes?"</span>
+              </button>
+              <button class="starter-chip" type="button" data-prompt="Summarize what we talked about so far">
+                <span class="chip-title">Check memory</span>
+                <span class="chip-sub">"Summarize what we talked about so far"</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- Messages Container -->
+          <div id="messages" class="messages" aria-live="polite"></div>
+        </div>
+
+        <!-- Composer -->
+        <footer class="composer-wrap">
+          <form id="chat-form" class="composer">
+            <textarea
+              id="chat-input"
+              rows="1"
+              placeholder="Ask Gemma anything, or say &ldquo;remember that...&rdquo; (Enter to send, Shift+Enter for new line)"
+              aria-label="Message input"
+            ></textarea>
+            <div class="composer-actions">
+              <button id="send-btn" class="primary-btn" type="submit">Send</button>
+              <button id="stop-btn" class="stop-btn hidden" type="button">Stop</button>
+            </div>
+          </form>
+          <div class="composer-hint">
+            <span id="preset-indicator">Balanced (0.7)</span>
+            <span>&bull;</span>
+            <span>Notes are saved locally in SQLite</span>
+          </div>
+        </footer>
+      </main>
+
+      <!-- Notes Sidebar -->
+      <aside id="notes-sidebar" class="notes-sidebar" aria-label="Saved notes">
+        <div class="sidebar-head">
+          <div class="sidebar-title-row">
+            <h2>Saved Notes</h2>
+            <span id="notes-count" class="badge">0</span>
+          </div>
+          <div class="sidebar-head-actions">
+            <button id="toggle-add-note-btn" class="small-btn accent" type="button">+ Add</button>
+            <button id="refresh-notes-btn" class="small-btn" type="button" title="Refresh notes">Refresh</button>
+            <button id="close-notes-btn" class="small-btn mobile-only" type="button">Close</button>
+          </div>
+        </div>
+
+        <!-- Quick Add Note Form -->
+        <form id="add-note-form" class="add-note-form hidden">
+          <textarea id="new-note-text" rows="2" placeholder="Write a note to save directly via MCP..." required></textarea>
+          <div class="add-note-row">
+            <input id="new-note-tags" type="text" placeholder="Tags (optional, e.g. work, wifi)" />
+            <button class="small-btn accent" type="submit">Save</button>
+          </div>
+          <div id="add-note-error" class="inline-error hidden"></div>
+        </form>
+
+        <!-- Search Notes -->
+        <div class="notes-search-wrap">
+          <input id="notes-search" type="search" placeholder="Search notes via MCP..." aria-label="Search notes" />
+        </div>
+
+        <div id="notes-list" class="notes-list">
+          <div class="notes-empty">Loading notes...</div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Settings & Memory Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="settings-title">Assistant Settings &amp; Memory</h2>
+        <button id="close-settings-btn" class="ghost-btn" type="button" aria-label="Close settings">Close</button>
+      </div>
+
+      <div class="modal-body">
+        <section class="setting-group">
+          <h3>Creativity Preset</h3>
+          <p class="setting-help">Controls how focused vs. varied replies are. Lower values are more reliable for tool calls.</p>
+          <div class="segmented" id="preset-buttons">
+            <button type="button" data-preset="precise">Precise <small>0.2</small></button>
+            <button type="button" data-preset="balanced">Balanced <small>0.7</small></button>
+            <button type="button" data-preset="creative">Creative <small>1.2</small></button>
+          </div>
+        </section>
+
+        <section class="setting-group">
+          <div class="setting-row-between">
+            <h3>Temperature</h3>
+            <span id="temp-value" class="mono-pill">0.7</span>
+          </div>
+          <input id="temp-slider" type="range" min="0" max="2" step="0.1" value="0.7" />
+        </section>
+
+        <section class="setting-group">
+          <h3>Memory Window (Context Size)</h3>
+          <p class="setting-help">Larger windows remember more verbatim turns, use more RAM, and reload the model on the next reply.</p>
+          <div class="segmented" id="memory-buttons">
+            <button type="button" data-memory="short">Short <small>2048</small></button>
+            <button type="button" data-memory="medium">Medium <small>4096</small></button>
+            <button type="button" data-memory="long">Long <small>8192</small></button>
+          </div>
+        </section>
+
+        <section class="setting-group">
+          <div class="setting-row-between">
+            <h3>Context Budget</h3>
+            <span id="modal-ctx-stats" class="mono-pill">0 / 3584 tokens</span>
+          </div>
+          <div class="progress-track">
+            <div id="ctx-progress-bar" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <div id="exchanges-count" class="setting-help">0 exchange(s) in active window</div>
+        </section>
+
+        <section class="setting-group">
+          <h3>Rolling Conversation Summary</h3>
+          <div id="summary-box" class="summary-box">No summary yet &mdash; older messages haven&rsquo;t been compacted.</div>
+        </section>
+
+        <section class="setting-group">
+          <h3>Connected MCP Tools</h3>
+          <ul id="tools-list" class="tools-list"></ul>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auth Token Modal (only when ASSISTANT_TOKEN is enabled on the server) -->
+  <div id="auth-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h2 id="auth-title">Access Token Required</h2>
+      </div>
+      <form id="auth-form" class="modal-body">
+        <p class="setting-help">This server requires an <code>ASSISTANT_TOKEN</code> bearer token.</p>
+        <input id="auth-token-input" type="password" placeholder="Enter bearer token..." required />
+        <div id="auth-error" class="inline-error hidden">Invalid token. Please try again.</div>
+        <div class="modal-foot">
+          <button class="primary-btn" type="submit">Connect</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

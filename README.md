@@ -24,7 +24,17 @@ powershell -ExecutionPolicy Bypass -File .\run.ps1
 ```
 
 `run.ps1` creates a virtual environment, installs packages, starts Ollama, downloads the model on first run
-(~4 GB) and opens the chat. Options: `-Model <tag>`, `-Api` (HTTP server), `-Fresh` (ignore saved conversation).
+(~4 GB) and opens the chat. Options: `-App` (standalone Desktop App, no browser), `-Ui` (Web UI in browser), `-Model <tag>`, `-Api` (HTTP server + Web UI), `-Fresh` (ignore saved conversation).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run.ps1 -App
+```
+
+Once `.venv` is set up, you can open the app directly **without Command Prompt** by double-clicking `Gemma Notes.lnk` (or `Gemma Notes.pyw`). To also add shortcuts to your Desktop and Start Menu:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\create_shortcut.ps1 -Desktop -StartMenu
+```
 
 <details><summary>Manual steps instead</summary>
 
