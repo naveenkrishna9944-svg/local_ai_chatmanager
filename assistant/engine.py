@@ -9,6 +9,7 @@ One call to respond():
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -54,6 +55,8 @@ class Assistant:
         self.memory = ConversationMemory()
         self.session_path = Path(session_path) if session_path else None
         self.last_stats: dict = {}
+        self._pending_delete: int | None = None
+        self._current_user_text = ""
 
     # ---- prompt / budget helpers --------------------------------------
     @property
@@ -86,6 +89,8 @@ class Assistant:
 
     def reset(self) -> None:
         self.memory.clear()
+        self._pending_delete = None
+        self._current_user_text = ""
         self.save()
 
     # ---- summariser (the model summarises its own dropped history) -----
@@ -118,6 +123,40 @@ class Assistant:
             emit("compact", info)
 
     # ---- tools -----------------------------------------------------------
+    @staticmethod
+    def _explicit_delete_confirmation(text: str) -> bool:
+        value = re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+        if not value:
+            return False
+        if value in {"yes", "yep", "yeah", "sure", "correct", "confirmed", "confirm", "approved", "approve", "delete", "delete it", "go ahead", "do it"}:
+            return True
+        return bool(re.match(r"^(yes|yep|yeah|sure)\s+(please|delete|confirm|go ahead|do it)\b", value))
+
+    @staticmethod
+    def _explicit_delete_denial(text: str) -> bool:
+        value = re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+        return bool(re.match(r"^(no|nope|cancel|stop|never|do not|don't)\b", value))
+
+    def _gate_delete(self, call: ToolCall) -> str | None:
+        if call.name != "delete_note":
+            return None
+        note_id = call.arguments.get("note_id")
+        try:
+            note_id = int(note_id)
+        except (TypeError, ValueError):
+            return "ERROR: delete_note requires a positive integer note_id."
+        if note_id < 1:
+            return "ERROR: delete_note requires a positive integer note_id."
+
+        if call.arguments.get("confirmed") is True:
+            if self._pending_delete != note_id:
+                return "ERROR: deletion not approved. Preview the note first and ask the user for explicit permission."
+            if not self._explicit_delete_confirmation(self._current_user_text):
+                return "ERROR: deletion not approved. Wait for the user to explicitly confirm."
+            return None
+
+        return None
+
     async def _run_tool(self, call: ToolCall) -> str:
         spec = self.toolbox.spec(call.name) if self.toolbox else None
         if spec is None:
@@ -126,10 +165,23 @@ class Assistant:
         missing = [r for r in spec.schema.get("required", []) if r not in call.arguments]
         if missing:
             return f"ERROR: missing argument(s): {', '.join(missing)}."
+        gate_error = self._gate_delete(call)
+        if gate_error:
+            return gate_error
         try:
             result = await self.toolbox.call(call.name, call.arguments)
         except Exception as e:  # tool failure goes back to the model, not a crash
             result = f"ERROR: tool failed: {e}"
+        if call.name == "delete_note" and call.arguments.get("confirmed") is not True:
+            note_id = call.arguments.get("note_id")
+            if isinstance(result, str) and result.startswith("CONFIRMATION REQUIRED"):
+                try:
+                    self._pending_delete = int(note_id)
+                except (TypeError, ValueError):
+                    pass
+        if call.name == "delete_note" and call.arguments.get("confirmed") is True:
+            if isinstance(result, str) and result.startswith("Deleted note"):
+                self._pending_delete = None
         if len(result) > MAX_TOOL_CHARS:
             result = result[:MAX_TOOL_CHARS] + "\n[...output clipped]"
         return result
@@ -137,6 +189,10 @@ class Assistant:
     # ---- the main entry point ---------------------------------------------
     async def respond(self, user_text: str, on_token=None, on_event=None) -> Reply:
         emit = on_event or (lambda *a: None)
+        self._current_user_text = user_text
+        if self._pending_delete is not None:
+            if self._explicit_delete_denial(user_text):
+                self._pending_delete = None
         # a single giant paste must not blow the window on its own
         limit = int(self.settings.history_budget * 0.5 * CHARS_PER_TOKEN)
         if len(user_text) > limit:

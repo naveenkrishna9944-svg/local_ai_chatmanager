@@ -2,10 +2,21 @@
 import asyncio
 
 from assistant.mcp_client import MCPToolbox
+from assistant.ui_helpers import parse_notes_output
 
 
 def run(coro):
     return asyncio.run(coro)
+
+
+def test_parse_notes_output_sorts_newest_first():
+    raw = (
+        "3 note(s) in total:\n"
+        "#1 [2026-12-23 09:00] First\n"
+        "#3 [2026-12-23 11:00] Third\n"
+        "#2 [2026-12-23 10:00] Second"
+    )
+    assert [note["id"] for note in parse_notes_output(raw)] == [3, 2, 1]
 
 
 def test_tools_discovered_and_notes_survive_restart(tmp_path):
@@ -13,7 +24,7 @@ def test_tools_discovered_and_notes_survive_restart(tmp_path):
 
     async def first_session():
         async with MCPToolbox(env=env) as tb:
-            assert {t.name for t in tb.tools} == {"save_note", "list_notes", "search_notes"}
+            assert {t.name for t in tb.tools} == {"save_note", "list_notes", "search_notes", "delete_note"}
             assert "saved" in (await tb.call("save_note", {"text": "Buy oat milk", "tags": "shopping"})).lower()
             await tb.call("save_note", {"text": "Dentist on Friday at 4pm"})
 
@@ -27,6 +38,12 @@ def test_tools_discovered_and_notes_survive_restart(tmp_path):
             multi = await tb.call("search_notes", {"keyword": "what milk friday"})
             assert "oat milk" in multi and "Dentist" in multi
             assert (await tb.call("save_note", {"text": "  "})).startswith("ERROR")
+            preview = await tb.call("delete_note", {"note_id": 1, "confirmed": False})
+            assert preview.startswith("CONFIRMATION REQUIRED")
+            assert "oat milk" in await tb.call("list_notes", {})
+            deleted = await tb.call("delete_note", {"note_id": 1, "confirmed": True})
+            assert deleted.startswith("Deleted note #1")
+            assert "oat milk" not in await tb.call("list_notes", {})
 
     run(first_session())
     run(second_session())

@@ -22,6 +22,10 @@
       </div>
 
       <div class="topbar-actions">
+        <button id="voice-btn" class="ghost-btn" type="button" title="Toggle spoken replies" aria-pressed="false">
+          Voice off
+        </button>
+
         <button id="context-pill" class="pill-btn" type="button" title="View context budget & memory summary">
           <span class="pill-label">Memory</span>
           <span id="context-text">0 / 4096</span>
@@ -101,6 +105,9 @@
               aria-label="Message input"
             ></textarea>
             <div class="composer-actions">
+              <button id="mic-btn" class="icon-btn mic-btn" type="button" title="Start voice input" aria-label="Start voice input">
+                Mic
+              </button>
               <button id="send-btn" class="primary-btn" type="submit">Send</button>
               <button id="stop-btn" class="stop-btn hidden" type="button">Stop</button>
             </div>
@@ -205,6 +212,12 @@
         <section class="setting-group">
           <h3>Connected MCP Tools</h3>
           <ul id="tools-list" class="tools-list"></ul>
+        </section>
+
+        <section class="setting-group memory-cleanup">
+          <h3>Conversation Memory</h3>
+          <p class="setting-help">Clear chat history and the rolling summary. Saved notes are kept.</p>
+          <button id="clear-memory-btn" class="small-btn danger-hover" type="button">Clear chat memory</button>
         </section>
       </div>
     </div>

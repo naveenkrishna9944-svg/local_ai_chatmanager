@@ -6,6 +6,7 @@ import tkinter as tk
 import pytest
 
 from assistant.desktop import DesktopBackend, GemmaDesktopApp, _create_app_icon, _prepare_windows
+from assistant.voice import VoiceController
 from fakes import FakeLLM
 
 
@@ -36,7 +37,7 @@ def test_desktop_backend_chat_notes_settings_and_reset(tmp_path):
     state = backend.start()
     try:
         assert state["model"] == "fake"
-        assert [t["name"] for t in state["tools"]] == ["save_note", "list_notes", "search_notes"]
+        assert [t["name"] for t in state["tools"]] == ["save_note", "list_notes", "search_notes", "delete_note"]
 
         backend.send_message("remember desk code 99")
         ev = _drain(backend.events, {"chat_done", "chat_error"})
@@ -96,3 +97,10 @@ def test_desktop_gui_smoke(tmp_path):
         app._on_close()
     finally:
         backend.shutdown()
+
+
+def test_voice_controller_is_safe_when_optional_packages_are_missing():
+    voice = VoiceController()
+    assert isinstance(voice.stt_available(), bool)
+    assert isinstance(voice.tts_available(), bool)
+    assert voice.is_listening() is False

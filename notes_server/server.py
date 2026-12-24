@@ -4,7 +4,7 @@ Run by the chat app as a child process (stdio transport), so nothing here may
 print to stdout - stdout is the MCP wire. Notes live in data/notes.db (or the
 path in the NOTES_DB environment variable) and therefore survive restarts.
 
-Three tools only, on purpose: a 2B model picks the right tool far more often
+Four tools only, on purpose: a 2B model picks the right tool far more often
 when it has few, clearly different ones to choose from.
 """
 from __future__ import annotations
@@ -37,6 +37,10 @@ def _connect() -> sqlite3.Connection:
                tags       TEXT NOT NULL DEFAULT ''
            )"""
     )
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_created_at ON notes(created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_tags ON notes(tags)")
     return conn
 
 
@@ -109,6 +113,33 @@ def search_notes(keyword: str) -> str:
         f", showing best {len(top)}:" if len(scored) > len(top) else ":"
     )
     return "\n".join([header, *[_fmt(r) for _, r in top]])
+
+
+@mcp.tool()
+def delete_note(note_id: int, confirmed: bool = False) -> str:
+    """Delete one saved note. Never set confirmed to true until the user explicitly approves."""
+    try:
+        note_id = int(note_id)
+    except (TypeError, ValueError):
+        return "ERROR: note_id must be an integer."
+    if note_id < 1:
+        return "ERROR: note_id must be positive."
+
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            "SELECT id, created_at, text, tags FROM notes WHERE id = ?",
+            (note_id,),
+        ).fetchone()
+        if row is None:
+            return f"ERROR: note #{note_id} does not exist."
+        if not confirmed:
+            return (
+                f"CONFIRMATION REQUIRED: Delete note #{note_id}: {row[2]} "
+                "Ask the user to reply yes. Do not delete it yet."
+            )
+        with conn:
+            conn.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+    return f"Deleted note #{note_id}: {row[2]}"
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ from .llm import DEFAULT_MODEL, LLMError, OllamaLLM
 from .mcp_client import ROOT, MCPToolbox
 from .settings import CREATIVITY_PRESETS, Settings
 from .ui_helpers import context_snapshot, history_messages, parse_notes_output
+from .voice import VoiceController
 
 PALETTES = {
     "light": {
@@ -342,9 +343,11 @@ class GemmaDesktopApp:
         self._search_after_id: str | None = None
         self._settings_win: tk.Toplevel | None = None
         self._settings_widgets: dict = {}
+        self.voice = VoiceController()
+        self.voice_enabled = True
 
         self.root.title("Gemma Notes Assistant")
-        self.root.geometry("1120x740")
+        self.root.geometry("1180x780")
         self.root.minsize(820, 560)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._app_icon = _create_app_icon(self.root)
@@ -390,6 +393,8 @@ class GemmaDesktopApp:
         btn_bar.grid(row=0, column=2, rowspan=2, sticky="e")
         self.btn_bar = btn_bar
 
+        self.voice_btn = ttk.Button(btn_bar, text="Voice on", command=self._toggle_voice)
+        self.voice_btn.pack(side="left", padx=4)
         self.ctx_btn = ttk.Button(btn_bar, text="Memory: 0 / 4096", command=self._open_settings)
         self.ctx_btn.pack(side="left", padx=4)
         self.settings_btn = ttk.Button(btn_bar, text="Settings", command=self._open_settings)
@@ -518,8 +523,10 @@ class GemmaDesktopApp:
         self.input_text.bind("<Shift-Return>", lambda _e: None)
 
         self.send_btn = ttk.Button(self.composer_box, text="Send", style="Accent.TButton", command=self._on_send_click)
-        self.send_btn.grid(row=0, column=1, sticky="se")
+        self.send_btn.grid(row=0, column=2, sticky="se")
         self.stop_btn = ttk.Button(self.composer_box, text="Stop", command=self._on_stop_click)
+        self.mic_btn = ttk.Button(self.composer_box, text="Mic", command=self._toggle_voice_input)
+        self.mic_btn.grid(row=0, column=1, sticky="se", padx=(0, 6))
 
         self.hint_lbl = tk.Label(
             self.composer_outer,
@@ -659,6 +666,12 @@ class GemmaDesktopApp:
         self.model_lbl.configure(text=f"Model: {model}")
         self._update_context_ui(self.state.get("context", {}))
         self._update_hint_line()
+        if not self.voice.stt_available():
+            self.mic_btn.configure(state="disabled")
+            self.mic_btn.configure(text="Mic unavailable")
+        if not self.voice.tts_available():
+            self.voice_enabled = False
+            self.voice_btn.configure(text="Voice unavailable", state="disabled")
 
         msgs = self.state.get("messages") or []
         if msgs:
@@ -751,6 +764,7 @@ class GemmaDesktopApp:
         text = text.strip()
         if not text or self.streaming:
             return
+        self.voice.stop_speaking()
         self._set_streaming(True)
         self._streamed_any_token = False
         self._append_user(text)
@@ -759,18 +773,60 @@ class GemmaDesktopApp:
 
     def _on_stop_click(self) -> None:
         if self.streaming:
+            self.voice.stop_speaking()
             self.backend.cancel_message()
+
+    def _toggle_voice(self) -> None:
+        if not self.voice.tts_available():
+            return
+        self.voice_enabled = not self.voice_enabled
+        self.voice_btn.configure(text="Voice on" if self.voice_enabled else "Voice off")
+        if not self.voice_enabled:
+            self.voice.stop_speaking()
+
+    def _toggle_voice_input(self) -> None:
+        if self.voice.is_listening():
+            self.voice.stop_listening()
+            self.mic_btn.configure(text="Mic")
+            return
+
+        if not self.voice.stt_available():
+            self._append_chat_text("[Voice input unavailable: install sounddevice and numpy]\n", "notice")
+            return
+
+        if not self.voice.start_listening(self._on_voice_text, self._on_voice_error):
+            return
+        self.mic_btn.configure(text="Listening...")
+
+    def _on_voice_text(self, text: str) -> None:
+        def apply() -> None:
+            self.mic_btn.configure(text="Mic")
+            current = self.input_text.get("1.0", "end").strip()
+            combined = f"{current} {text}".strip()
+            self.input_text.configure(state="normal")
+            self.input_text.delete("1.0", "end")
+            self.input_text.insert("1.0", combined)
+            self.input_text.focus_set()
+
+        self.root.after(0, apply)
+
+    def _on_voice_error(self, message: str) -> None:
+        def apply() -> None:
+            self.mic_btn.configure(text="Mic")
+            self._append_chat_text(f"[{message}]\n", "notice")
+
+        self.root.after(0, apply)
 
     def _set_streaming(self, active: bool) -> None:
         self.streaming = active
         if active:
             self.send_btn.grid_remove()
-            self.stop_btn.grid(row=0, column=1, sticky="se")
+            self.stop_btn.grid(row=0, column=2, sticky="se")
             self.input_text.configure(state="disabled")
             self.reset_btn.configure(state="disabled")
         else:
             self.stop_btn.grid_remove()
-            self.send_btn.grid(row=0, column=1, sticky="se")
+            self.send_btn.grid(row=0, column=2, sticky="se")
             self.input_text.configure(state="normal")
             self.reset_btn.configure(state="normal")
             self.input_text.focus_set()
@@ -786,6 +842,8 @@ class GemmaDesktopApp:
             )
             if not ok:
                 return
+        self.voice.stop_speaking()
+        self.voice.stop_listening()
         self.backend.reset_chat()
 
     # --- Notes Sidebar ------------------------------------------------------
@@ -820,6 +878,7 @@ class GemmaDesktopApp:
         self._last_notes = notes
         self._last_query = query
         p = PALETTES[self.theme]
+        notes = sorted(notes, key=lambda note: int(note["id"]), reverse=True)
 
         if not query:
             self.notes_title.configure(text=f"Saved Notes ({len(notes)})")
@@ -921,6 +980,13 @@ class GemmaDesktopApp:
         tools_txt = "\n".join(f"\u2022 {t['name']}: {t.get('description', '')}" for t in self.state.get("tools", [])) or "None"
         tk.Label(win, text=tools_txt, bg=p["surface"], fg=p["text_muted"], font=("Segoe UI", 9), justify="left", anchor="w", wraplength=450).pack(fill="x")
 
+        clear_btn = ttk.Button(
+            win,
+            text="Clear chat memory",
+            command=self._clear_memory_from_settings,
+        )
+        clear_btn.pack(fill="x", pady=(12, 0))
+
         self._settings_widgets = {
             "temp_var": temp_var,
             "temp_lbl": temp_lbl,
@@ -929,6 +995,17 @@ class GemmaDesktopApp:
             "exchanges_lbl": exchanges_lbl,
             "summary_text": summary_text,
         }
+
+    def _clear_memory_from_settings(self) -> None:
+        if not messagebox.askyesno(
+            "Clear chat memory",
+            "Clear the conversation and rolling summary?\nSaved notes will remain unchanged.",
+            parent=self._settings_win,
+        ):
+            return
+        self.voice.stop_speaking()
+        self.voice.stop_listening()
+        self.backend.reset_chat()
 
     # --- Event Loop Polling -------------------------------------------------
     def _poll_events(self) -> None:
@@ -983,6 +1060,16 @@ class GemmaDesktopApp:
         elif kind == "chat_done":
             if not self._streamed_any_token and payload.get("reply"):
                 self._append_assistant_chunk(payload["reply"])
+            if self.voice_enabled and payload.get("reply"):
+                reply = str(payload["reply"])
+                import re
+                reply = re.sub(r"```[\w-]*\n?([\s\S]*?)```", r"\1", reply)
+                reply = re.sub(r"`([^`]+)`", r"\1", reply)
+                reply = re.sub(r"[#*_>\[\]()]", "", reply)
+                reply = re.sub(r"\n{2,}", ". ", reply)
+                reply = re.sub(r"\s+", " ", reply).strip()
+                if reply:
+                    self.voice.speak(reply)
             stats = payload.get("stats") or {}
             n, ns = stats.get("eval_count"), stats.get("eval_duration")
             tps = f"{round(n / (ns / 1e9), 1)} tok/s" if n and ns else ""
@@ -1035,6 +1122,8 @@ class GemmaDesktopApp:
                 self._settings_widgets["temp_lbl"].configure(text=f"{t:.1f}")
 
     def _on_close(self) -> None:
+        self.voice.stop_speaking()
+        self.voice.stop_listening()
         self.backend.shutdown()
         self.root.destroy()
 

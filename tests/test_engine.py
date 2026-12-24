@@ -37,6 +37,26 @@ def test_tool_loop_end_to_end_with_real_mcp(tmp_path):
     run(go())
 
 
+def test_delete_note_requires_explicit_confirmation(tmp_path):
+    preview = '```tool\n{"name": "delete_note", "arguments": {"note_id": 1, "confirmed": false}}\n```'
+    confirmed = '```tool\n{"name": "delete_note", "arguments": {"note_id": 1, "confirmed": true}}\n```'
+
+    async def go():
+        llm = FakeLLM([preview, "Please confirm the deletion.", confirmed, "The note was deleted."])
+        async with MCPToolbox(env={"NOTES_DB": str(tmp_path / "n.db")}) as tb:
+            await tb.call("save_note", {"text": "Old appointment"})
+            a = Assistant(llm, tb, Settings(), session_path=tmp_path / "s.json")
+
+            first = await a.respond("delete note 1")
+            assert "confirm" in first.text.lower()
+
+            reply = await a.respond("yes, delete it")
+            assert reply.text == "The note was deleted."
+            assert "Old appointment" not in await tb.call("list_notes", {})
+
+    run(go())
+
+
 def test_bad_tool_call_gets_one_retry_then_answer(tmp_path):
     async def go():
         llm = FakeLLM(['```tool\n{broken\n```', "Sorry, answering directly."])

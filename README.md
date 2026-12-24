@@ -77,6 +77,13 @@ you> show me all my notes
 
 Settings and conversation are saved in `data/` and restored on the next start.
 
+### Voice
+
+The Web UI has a **Mic** button for browser-based voice input and a **Voice** toggle for spoken replies.
+Voice input uses the browser's Web Speech API (supported best in Chromium-based browsers); spoken replies use
+the browser's local speech synthesis. An individual assistant reply can also be replayed with its **Speak**
+button. No voice audio is sent through the Gemma/Ollama API.
+
 ## How it works
 
 ### Tools through MCP

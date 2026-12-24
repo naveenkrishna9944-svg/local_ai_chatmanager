@@ -8,7 +8,7 @@ def test_chat_settings_auth_and_persistence(tmp_path, monkeypatch):
     llm = FakeLLM(['```tool\n{"name": "save_note", "arguments": {"text": "api note"}}\n```', "Saved via API."])
     app = create_app(llm=llm, data_dir=tmp_path)
     with TestClient(app) as c:
-        assert c.get("/health").json()["tools"] == ["save_note", "list_notes", "search_notes"]
+        assert c.get("/health").json()["tools"] == ["save_note", "list_notes", "search_notes", "delete_note"]
         r = c.post("/chat", json={"message": "remember api note"})
         assert r.json()["reply"] == "Saved via API." and r.json()["tool_calls"][0]["name"] == "save_note"
         assert c.post("/settings", json={"preset": "creative", "memory": "long"}).json()["num_ctx"] == 8192

@@ -37,6 +37,7 @@ def parse_notes_output(raw: str) -> list[dict]:
     if current:
         _split_tags(current)
         notes.append(current)
+    notes.sort(key=lambda note: (-note["id"], note["created_at"]), reverse=False)
     return notes
 
 

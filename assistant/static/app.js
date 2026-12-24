@@ -12,6 +12,9 @@
     abortController: null,
     token: sessionStorage.getItem("assistant_token") || "",
     searchTimer: null,
+    voiceEnabled: localStorage.getItem("gemma_voice_enabled") === "true",
+    recognition: null,
+    listening: false,
   };
 
   // --- Theme ---------------------------------------------------------------
@@ -25,6 +28,77 @@
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("gemma_theme", theme);
     $("theme-btn").textContent = theme === "dark" ? "Light" : "Dark";
+  }
+
+  // --- Voice ---------------------------------------------------------------
+  function updateVoiceButton() {
+    const button = $("voice-btn");
+    button.textContent = state.voiceEnabled ? "Voice on" : "Voice off";
+    button.setAttribute("aria-pressed", state.voiceEnabled ? "true" : "false");
+  }
+
+  function speechText(text) {
+    return String(text || "")
+      .replace(/```[\w-]*\n?([\s\S]*?)```/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/[#*_>\[\]()]/g, "")
+      .replace(/\n{2,}/g, ". ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function speakText(text) {
+    if (!("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const plainText = speechText(text);
+    if (!plainText) return;
+    const utterance = new SpeechSynthesisUtterance(plainText);
+    utterance.lang = "en-US";
+    utterance.rate = 1;
+    window.speechSynthesis.speak(utterance);
+  }
+
+  function setListening(listening) {
+    state.listening = listening;
+    const mic = $("mic-btn");
+    mic.classList.toggle("listening", listening);
+    mic.textContent = listening ? "Stop" : "Mic";
+    mic.title = listening ? "Stop voice input" : "Start voice input";
+  }
+
+  function initVoice() {
+    updateVoiceButton();
+
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) {
+      $("mic-btn").disabled = true;
+      $("mic-btn").title = "Voice input is not supported by this browser";
+      return;
+    }
+
+    state.recognition = new Recognition();
+    state.recognition.continuous = false;
+    state.recognition.interimResults = true;
+    state.recognition.lang = "en-US";
+
+    state.recognition.onstart = () => setListening(true);
+    state.recognition.onend = () => setListening(false);
+    state.recognition.onerror = (event) => {
+      setListening(false);
+      if (event.error !== "aborted" && event.error !== "no-speech") {
+        $("chat-input").placeholder = `Voice input unavailable: ${event.error}`;
+      }
+    };
+    state.recognition.onresult = (event) => {
+      let transcript = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        transcript += event.results[i][0].transcript;
+      }
+      const current = $("chat-input").value.trim();
+      $("chat-input").value = current ? `${current} ${transcript.trim()}` : transcript.trim();
+      $("chat-input").style.height = "auto";
+      $("chat-input").style.height = `${Math.min($("chat-input").scrollHeight, 160)}px`;
+    };
   }
 
   // --- API Helpers ---------------------------------------------------------
@@ -362,9 +436,22 @@
           this.rawText = finalText;
           body.innerHTML = renderMarkdown(finalText);
         }
+        const replyText = finalText || this.rawText;
+        if (replyText) {
+          const speakButton = document.createElement("button");
+          speakButton.type = "button";
+          speakButton.className = "small-btn";
+          speakButton.textContent = "Speak";
+          speakButton.addEventListener("click", () => speakText(replyText));
+          footer.appendChild(speakButton);
+          footer.classList.remove("hidden");
+          if (state.voiceEnabled) speakText(replyText);
+        }
         if (stats && stats.eval_count && stats.eval_duration) {
           const tps = (stats.eval_count / (stats.eval_duration / 1e9)).toFixed(1);
-          footer.textContent = `${tps} tok/s`;
+          const statsLabel = document.createElement("span");
+          statsLabel.textContent = `${tps} tok/s`;
+          footer.prepend(statsLabel);
           footer.classList.remove("hidden");
         }
         scrollToBottom();
@@ -395,6 +482,7 @@
       if (!res.ok) throw new Error("Could not load notes");
       const data = await res.json();
       const notes = data.notes || [];
+      notes.sort((a, b) => b.id - a.id);
       if (!query.trim()) {
         $("notes-count").textContent = String(notes.length);
         $("notes-count-mobile").textContent = String(notes.length);
@@ -529,6 +617,7 @@
   async function sendMessage(text) {
     const trimmed = text.trim();
     if (!trimmed || state.streaming) return;
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
 
     appendUserMessage(trimmed);
     const assistantUI = createAssistantBubble();
@@ -645,14 +734,40 @@
     e.preventDefault();
     const text = chatInput.value;
     if (!text.trim() || state.streaming) return;
+    if (state.listening && state.recognition) {
+      state.recognition.stop();
+    }
     chatInput.value = "";
     chatInput.style.height = "auto";
     sendMessage(text);
   });
 
   $("stop-btn").addEventListener("click", () => {
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     if (state.abortController) {
       state.abortController.abort();
+    }
+  });
+
+  $("voice-btn").addEventListener("click", () => {
+    state.voiceEnabled = !state.voiceEnabled;
+    localStorage.setItem("gemma_voice_enabled", state.voiceEnabled ? "true" : "false");
+    updateVoiceButton();
+    if (!state.voiceEnabled && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+  });
+
+  $("mic-btn").addEventListener("click", () => {
+    if (!state.recognition) return;
+    if (state.listening) {
+      state.recognition.stop();
+    } else {
+      try {
+        state.recognition.start();
+      } catch (_) {
+        setListening(false);
+      }
     }
   });
 
@@ -663,6 +778,17 @@
     });
   });
 
+  $("clear-memory-btn").addEventListener("click", async () => {
+    if (!window.confirm("Clear the conversation and rolling summary? Saved notes will remain unchanged.")) return;
+    const res = await apiFetch("/reset", { method: "POST" });
+    if (!res.ok) return;
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    $("messages").innerHTML = "";
+    setEmptyVisible(true);
+    $("settings-modal").classList.add("hidden");
+    await loadInitialState();
+  });
+
   $("reset-btn").addEventListener("click", async () => {
     if (state.streaming) return;
     if ($("messages").children.length > 0) {
@@ -671,6 +797,7 @@
     }
     const res = await apiFetch("/reset", { method: "POST" });
     if (res.ok) {
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
       $("messages").innerHTML = "";
       setEmptyVisible(true);
       loadInitialState();
@@ -802,5 +929,6 @@
 
   // Boot
   initTheme();
+  initVoice();
   loadInitialState();
 })();
