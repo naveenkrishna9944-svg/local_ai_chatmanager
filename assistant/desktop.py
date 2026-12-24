@@ -339,6 +339,7 @@ class GemmaDesktopApp:
         self.state = initial_state
         self.streaming = False
         self._streamed_any_token = False
+        self._voice_streamed = False
         self._has_messages = False
         self._search_after_id: str | None = None
         self._settings_win: tk.Toplevel | None = None
@@ -765,6 +766,7 @@ class GemmaDesktopApp:
         if not text or self.streaming:
             return
         self.voice.stop_speaking()
+        self._voice_streamed = False
         self._set_streaming(True)
         self._streamed_any_token = False
         self._append_user(text)
@@ -791,7 +793,7 @@ class GemmaDesktopApp:
             return
 
         if not self.voice.stt_available():
-            self._append_chat_text("[Voice input unavailable: install sounddevice and numpy]\n", "notice")
+            self._append_chat_text("[Voice input unavailable on this system]\n", "notice")
             return
 
         if not self.voice.start_listening(self._on_voice_text, self._on_voice_error):
@@ -1043,6 +1045,9 @@ class GemmaDesktopApp:
         elif kind == "chat_token":
             self._streamed_any_token = True
             self._append_assistant_chunk(payload)
+            if self.voice_enabled:
+                self._voice_streamed = True
+                self.voice.speak_chunk(payload)
 
         elif kind == "chat_tool_call":
             if self._streamed_any_token:
@@ -1061,15 +1066,10 @@ class GemmaDesktopApp:
             if not self._streamed_any_token and payload.get("reply"):
                 self._append_assistant_chunk(payload["reply"])
             if self.voice_enabled and payload.get("reply"):
-                reply = str(payload["reply"])
-                import re
-                reply = re.sub(r"```[\w-]*\n?([\s\S]*?)```", r"\1", reply)
-                reply = re.sub(r"`([^`]+)`", r"\1", reply)
-                reply = re.sub(r"[#*_>\[\]()]", "", reply)
-                reply = re.sub(r"\n{2,}", ". ", reply)
-                reply = re.sub(r"\s+", " ", reply).strip()
-                if reply:
-                    self.voice.speak(reply)
+                if self._voice_streamed:
+                    self.voice.flush_speech()
+                else:
+                    self.voice.speak(payload["reply"])
             stats = payload.get("stats") or {}
             n, ns = stats.get("eval_count"), stats.get("eval_duration")
             tps = f"{round(n / (ns / 1e9), 1)} tok/s" if n and ns else ""

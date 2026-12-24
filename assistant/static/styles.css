@@ -625,6 +625,12 @@ body::before {
   animation: mic-pulse 1.2s ease-in-out infinite;
 }
 
+.mic-btn:disabled,
+.ghost-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 @keyframes mic-pulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(180, 62, 54, 0.35); }
   50% { box-shadow: 0 0 0 5px rgba(180, 62, 54, 0); }

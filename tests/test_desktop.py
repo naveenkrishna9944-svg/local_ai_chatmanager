@@ -83,6 +83,8 @@ def test_desktop_gui_smoke(tmp_path):
             pytest.skip(f"No display available for Tk GUI test: {exc}")
         app = GemmaDesktopApp(root, backend, state)
         assert app._app_icon is not None
+        assert app.voice.stt_available() is (app.mic_btn.cget("text") == "Mic")
+        assert app.voice.tts_available() is (app.voice_btn.cget("text") == "Voice on")
         root.update()
         app._toggle_theme()
         app._open_settings()
@@ -99,8 +101,12 @@ def test_desktop_gui_smoke(tmp_path):
         backend.shutdown()
 
 
-def test_voice_controller_is_safe_when_optional_packages_are_missing():
+def test_voice_controller_availability_and_safe_stop():
     voice = VoiceController()
-    assert isinstance(voice.stt_available(), bool)
-    assert isinstance(voice.tts_available(), bool)
+    expected = __import__("sys").platform == "win32"
+    assert voice.stt_available() is expected
+    assert voice.tts_available() is expected
     assert voice.is_listening() is False
+    voice.stop_listening()
+    voice.stop_speaking()
+    voice.speak("")

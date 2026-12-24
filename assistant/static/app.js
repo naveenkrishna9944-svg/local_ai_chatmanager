@@ -15,6 +15,9 @@
     voiceEnabled: localStorage.getItem("gemma_voice_enabled") === "true",
     recognition: null,
     listening: false,
+    voiceBaseText: "",
+    speechBuffer: "",
+    streamedSpeech: false,
   };
 
   // --- Theme ---------------------------------------------------------------
@@ -33,7 +36,17 @@
   // --- Voice ---------------------------------------------------------------
   function updateVoiceButton() {
     const button = $("voice-btn");
+    if (!("speechSynthesis" in window)) {
+      button.textContent = "Voice unavailable";
+      button.disabled = true;
+      button.title = "Spoken replies are not supported by this browser";
+      button.setAttribute("aria-pressed", "false");
+      state.voiceEnabled = false;
+      return;
+    }
     button.textContent = state.voiceEnabled ? "Voice on" : "Voice off";
+    button.disabled = false;
+    button.title = "Toggle spoken replies";
     button.setAttribute("aria-pressed", state.voiceEnabled ? "true" : "false");
   }
 
@@ -58,6 +71,37 @@
     window.speechSynthesis.speak(utterance);
   }
 
+  function queueSpeechText(text) {
+    if (!("speechSynthesis" in window)) return;
+    const plainText = speechText(text);
+    if (!plainText) return;
+    const utterance = new SpeechSynthesisUtterance(plainText);
+    utterance.lang = "en-US";
+    utterance.rate = 1;
+    window.speechSynthesis.speak(utterance);
+  }
+
+  function speakChunk(text) {
+    if (!state.voiceEnabled || !("speechSynthesis" in window)) return;
+    state.streamedSpeech = true;
+    state.speechBuffer += String(text || "");
+    const parts = state.speechBuffer.split(/(?<=[.!?])\s+|\n+/);
+    if (parts.length === 1) return;
+    const complete = parts.slice(0, -1).map((part) => part.trim()).filter(Boolean).join(" ");
+    state.speechBuffer = parts[parts.length - 1];
+    if (complete) queueSpeechText(complete);
+  }
+
+  function flushSpeech() {
+    if (!state.voiceEnabled || !("speechSynthesis" in window)) {
+      state.speechBuffer = "";
+      return;
+    }
+    const text = state.speechBuffer.trim();
+    state.speechBuffer = "";
+    if (text) queueSpeechText(text);
+  }
+
   function setListening(listening) {
     state.listening = listening;
     const mic = $("mic-btn");
@@ -70,9 +114,12 @@
     updateVoiceButton();
 
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Recognition) {
+    if (!Recognition || window.isSecureContext === false) {
       $("mic-btn").disabled = true;
-      $("mic-btn").title = "Voice input is not supported by this browser";
+      $("mic-btn").textContent = "Mic unavailable";
+      $("mic-btn").title = window.isSecureContext === false
+        ? "Voice input requires localhost or HTTPS"
+        : "Voice input is not supported by this browser";
       return;
     }
 
@@ -81,7 +128,10 @@
     state.recognition.interimResults = true;
     state.recognition.lang = "en-US";
 
-    state.recognition.onstart = () => setListening(true);
+    state.recognition.onstart = () => {
+      state.voiceBaseText = $("chat-input").value.trim();
+      setListening(true);
+    };
     state.recognition.onend = () => setListening(false);
     state.recognition.onerror = (event) => {
       setListening(false);
@@ -94,8 +144,7 @@
       for (let i = event.resultIndex; i < event.results.length; i++) {
         transcript += event.results[i][0].transcript;
       }
-      const current = $("chat-input").value.trim();
-      $("chat-input").value = current ? `${current} ${transcript.trim()}` : transcript.trim();
+      $("chat-input").value = [state.voiceBaseText, transcript.trim()].filter(Boolean).join(" ");
       $("chat-input").style.height = "auto";
       $("chat-input").style.height = `${Math.min($("chat-input").scrollHeight, 160)}px`;
     };
@@ -445,7 +494,6 @@
           speakButton.addEventListener("click", () => speakText(replyText));
           footer.appendChild(speakButton);
           footer.classList.remove("hidden");
-          if (state.voiceEnabled) speakText(replyText);
         }
         if (stats && stats.eval_count && stats.eval_duration) {
           const tps = (stats.eval_count / (stats.eval_duration / 1e9)).toFixed(1);
@@ -618,6 +666,8 @@
     const trimmed = text.trim();
     if (!trimmed || state.streaming) return;
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    state.speechBuffer = "";
+    state.streamedSpeech = false;
 
     appendUserMessage(trimmed);
     const assistantUI = createAssistantBubble();
@@ -674,6 +724,7 @@
 
           if (eventName === "token") {
             assistantUI.appendToken(payload.text || "");
+            speakChunk(payload.text || "");
           } else if (eventName === "tool_call") {
             usedTools = true;
             assistantUI.addToolCall(payload.name, payload.arguments);
@@ -695,6 +746,10 @@
             assistantUI.addNotice(payload.message || "Model error", true);
           } else if (eventName === "done") {
             assistantUI.finalize(payload.reply, payload.stats);
+            if (state.voiceEnabled) {
+              flushSpeech();
+              if (!state.streamedSpeech && payload.reply) speakText(payload.reply);
+            }
             updateContextUI(payload.context);
           }
         }
