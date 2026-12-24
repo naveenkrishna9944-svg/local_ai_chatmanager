@@ -85,11 +85,19 @@
     if (!state.voiceEnabled || !("speechSynthesis" in window)) return;
     state.streamedSpeech = true;
     state.speechBuffer += String(text || "");
-    const parts = state.speechBuffer.split(/(?<=[.!?])\s+|\n+/);
-    if (parts.length === 1) return;
-    const complete = parts.slice(0, -1).map((part) => part.trim()).filter(Boolean).join(" ");
-    state.speechBuffer = parts[parts.length - 1];
-    if (complete) queueSpeechText(complete);
+    const boundary = state.speechBuffer.search(/[.!?,;:\n]/);
+    if (boundary >= 0) {
+      const complete = state.speechBuffer.slice(0, boundary + 1).trim();
+      state.speechBuffer = state.speechBuffer.slice(boundary + 1).trim();
+      if (complete) queueSpeechText(complete);
+      return;
+    }
+    const words = state.speechBuffer.split(/\s+/).filter(Boolean);
+    if (words.length >= 8) {
+      const complete = words.slice(0, -2).join(" ");
+      state.speechBuffer = words.slice(-2).join(" ");
+      if (complete) queueSpeechText(complete);
+    }
   }
 
   function flushSpeech() {
@@ -799,6 +807,7 @@
 
   $("stop-btn").addEventListener("click", () => {
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    state.speechBuffer = "";
     if (state.abortController) {
       state.abortController.abort();
     }

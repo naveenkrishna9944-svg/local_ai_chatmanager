@@ -187,13 +187,21 @@ class VoiceController:
         if not text:
             return
         self._speech_buffer += text
-        parts = re.split(r"(?<=[.!?])\s+|\n+", self._speech_buffer)
-        if len(parts) == 1:
+        boundary = re.search(r"[.!?,;:\n]", self._speech_buffer)
+        if boundary:
+            complete = self._speech_buffer[:boundary.end()].strip()
+            self._speech_buffer = self._speech_buffer[boundary.end():].strip()
+            if complete:
+                self.speak(complete)
             return
-        complete = " ".join(part.strip() for part in parts[:-1] if part.strip())
-        self._speech_buffer = parts[-1]
-        if complete:
-            self.speak(complete)
+
+        words = self._speech_buffer.split()
+        if len(words) >= 8:
+            complete = " ".join(words[:-2])
+            remainder = " ".join(words[-2:])
+            self._speech_buffer = remainder
+            if complete:
+                self.speak(complete)
 
     def flush_speech(self) -> None:
         text = self._speech_buffer.strip()

@@ -106,6 +106,22 @@ def test_voice_controller_availability_and_safe_stop():
     expected = __import__("sys").platform == "win32"
     assert voice.stt_available() is expected
     assert voice.tts_available() is expected
+
+
+def test_voice_speak_chunk_starts_before_a_full_sentence(monkeypatch):
+    voice = VoiceController()
+    spoken = []
+    monkeypatch.setattr(voice, "speak", spoken.append)
+
+    voice.speak_chunk("These words arrive while the model")
+    assert spoken == []
+
+    voice.speak_chunk(" is still writing the answer and will")
+    assert len(spoken) >= 1
+    assert spoken[0].startswith("These words")
+
+    voice.speak_chunk(" continue.")
+    assert any("continue" in phrase for phrase in spoken)
     assert voice.is_listening() is False
     voice.stop_listening()
     voice.stop_speaking()
