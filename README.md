@@ -80,9 +80,11 @@ Settings and conversation are saved in `data/` and restored on the next start.
 ### Voice
 
 The Web UI has a **Mic** button for browser-based voice input and a **Voice** toggle for spoken replies.
-Voice input uses the browser's Web Speech API (supported best in Chromium-based browsers); spoken replies use
-the browser's local speech synthesis. An individual assistant reply can also be replayed with its **Speak**
-button. No voice audio is sent through the Gemma/Ollama API.
+Voice input uses continuous browser speech recognition (supported best in Chromium-based browsers) with live
+interim text and automatic restart between phrases. It uses the browser locale when available, and spoken replies
+use the browser's speech synthesis. The desktop app uses a local Whisper model for accurate continuous dictation,
+with Windows speech recognition as a fallback. An individual assistant reply can also be replayed with its
+**Speak** button.
 
 ## How it works
 

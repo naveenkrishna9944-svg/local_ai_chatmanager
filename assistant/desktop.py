@@ -344,6 +344,12 @@ class GemmaDesktopApp:
         self._search_after_id: str | None = None
         self._settings_win: tk.Toplevel | None = None
         self._settings_widgets: dict = {}
+        self._talk_visible = False
+        self._talk_busy = False
+        self._talk_detailed = False
+        self._talk_reply_text = ""
+        self._talk_voice_streamed = False
+        self._talk_speech_after_id: str | None = None
         self.voice = VoiceController()
         self.voice_enabled = True
 
@@ -396,6 +402,8 @@ class GemmaDesktopApp:
 
         self.voice_btn = ttk.Button(btn_bar, text="Voice on", command=self._toggle_voice)
         self.voice_btn.pack(side="left", padx=4)
+        self.talk_btn = ttk.Button(btn_bar, text="Talk", command=self._toggle_talk)
+        self.talk_btn.pack(side="left", padx=4)
         self.ctx_btn = ttk.Button(btn_bar, text="Memory: 0 / 4096", command=self._open_settings)
         self.ctx_btn.pack(side="left", padx=4)
         self.settings_btn = ttk.Button(btn_bar, text="Settings", command=self._open_settings)
@@ -595,6 +603,94 @@ class GemmaDesktopApp:
         self.notes_canvas.bind("<Configure>", lambda e: self.notes_canvas.itemconfigure(self.notes_window_id, width=e.width))
         self.notes_canvas.bind("<MouseWheel>", self._on_notes_wheel)
 
+        # Full-screen Talk view: a separate root-level surface that leaves Chat and Notes unchanged.
+        self.talk_pane = tk.Frame(self.root)
+        self.talk_pane.rowconfigure(4, weight=1)
+        self.talk_pane.columnconfigure(0, weight=1)
+
+        talk_head = tk.Frame(self.talk_pane, padx=12, pady=10)
+        talk_head.grid(row=0, column=0, sticky="ew")
+        self.talk_head = talk_head
+        self.talk_title = tk.Label(talk_head, text="AI Talk", font=("Segoe UI", 11, "bold"))
+        self.talk_title.pack(side="left")
+        self.close_talk_btn = ttk.Button(talk_head, text="Close", command=self._toggle_talk)
+        self.close_talk_btn.pack(side="right")
+
+        talk_mode = tk.Frame(self.talk_pane, padx=12, pady=6)
+        talk_mode.grid(row=1, column=0, sticky="ew")
+        self.talk_mode = talk_mode
+        self.talk_concise_btn = ttk.Button(talk_mode, text="Concise", command=lambda: self._set_talk_mode(False))
+        self.talk_concise_btn.pack(side="left", fill="x", expand=True)
+        self.talk_detailed_btn = ttk.Button(talk_mode, text="Detailed", command=lambda: self._set_talk_mode(True))
+        self.talk_detailed_btn.pack(side="left", fill="x", expand=True, padx=(6, 0))
+
+        talk_orb_frame = tk.Frame(self.talk_pane)
+        talk_orb_frame.grid(row=2, column=0, pady=(18, 4))
+        self.talk_orb_frame = talk_orb_frame
+        self.talk_orb = tk.Label(
+            talk_orb_frame,
+            text="\u25cf",
+            font=("Segoe UI", 48),
+            width=4,
+            height=2,
+            anchor="center",
+        )
+        self.talk_orb.pack()
+        self.talk_mic_btn = tk.Canvas(
+            talk_orb_frame,
+            width=68,
+            height=68,
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self.talk_mic_circle = self.talk_mic_btn.create_oval(
+            4, 4, 64, 64, fill="#256347", outline=""
+        )
+        self.talk_mic_text = self.talk_mic_btn.create_text(
+            34, 34, text="\u25cf", font=("Segoe UI", 15, "bold"),
+            fill="#ffffff",
+        )
+        self.talk_mic_btn.bind("<Button-1>", lambda _event: None if self.talk_mic_disabled else self._toggle_talk_mic())
+        self.talk_mic_disabled = False
+        self.talk_mic_btn.place(relx=0.5, rely=0.5, anchor="center")
+        self.talk_status = tk.Label(
+            self.talk_pane,
+            text="Ready",
+            font=("Segoe UI", 10, "bold"),
+            wraplength=300,
+        )
+        self.talk_status.grid(row=3, column=0, pady=(0, 8), sticky="n")
+
+        talk_text_wrap = tk.Frame(self.talk_pane)
+        talk_text_wrap.grid(row=4, column=0, sticky="nsew", padx=12)
+        talk_text_wrap.rowconfigure(0, weight=1)
+        talk_text_wrap.columnconfigure(0, weight=1)
+        self.talk_text = tk.Text(
+            talk_text_wrap,
+            wrap="word",
+            bd=0,
+            highlightthickness=0,
+            font=("Segoe UI", 9),
+            state="disabled",
+        )
+        talk_scroll = ttk.Scrollbar(talk_text_wrap, orient="vertical", command=self.talk_text.yview)
+        self.talk_text.configure(yscrollcommand=talk_scroll.set)
+        self.talk_text.grid(row=0, column=0, sticky="nsew")
+        talk_scroll.grid(row=0, column=1, sticky="ns")
+
+        talk_composer = tk.Frame(self.talk_pane, padx=12, pady=10)
+        talk_composer.grid(row=5, column=0, sticky="ew")
+        talk_composer.columnconfigure(0, weight=1)
+        self.talk_input = tk.Text(talk_composer, height=2, wrap="word", font=("Segoe UI", 9), bd=1, relief="solid")
+        self.talk_input.grid(row=0, column=0, sticky="ew")
+        self.talk_input.bind("<Return>", self._on_talk_enter)
+        self.talk_input.bind("<Shift-Return>", lambda _e: None)
+        self.talk_send_btn = ttk.Button(talk_composer, text="Send", style="Accent.TButton", command=self._on_talk_send)
+        self.talk_send_btn.grid(row=1, column=0, sticky="e", pady=(6, 0))
+
+        self.talk_pane.grid_remove()
+
     # --- Theme --------------------------------------------------------------
     def _toggle_theme(self) -> None:
         self.theme = "dark" if self.theme == "light" else "light"
@@ -614,7 +710,11 @@ class GemmaDesktopApp:
         self.style.configure("TScale", background=p["surface"], troughcolor=p["muted"])
         self.style.configure("Horizontal.TProgressbar", troughcolor=p["muted"], background=p["accent"])
 
-        for w in (self.header, self.status_row, self.btn_bar, self.notes_head, self.search_wrap, self.notes_pane, self.notes_scroll_wrap, self.notes_inner, self.add_row):
+        for w in (
+            self.header, self.status_row, self.btn_bar, self.notes_head, self.search_wrap,
+            self.notes_pane, self.notes_scroll_wrap, self.notes_inner, self.add_row,
+            self.talk_pane, self.talk_head, self.talk_mode,
+        ):
             w.configure(bg=p["surface"])
         self.notes_canvas.configure(bg=p["surface"])
         self.add_note_frame.configure(bg=p["muted"])
@@ -647,6 +747,18 @@ class GemmaDesktopApp:
         self.composer_box.configure(bg=p["surface"], highlightbackground=p["border"])
         self.input_text.configure(bg=p["surface"], fg=p["text"], insertbackground=p["text"])
         self.hint_lbl.configure(bg=p["bg"], fg=p["text_muted"])
+        self.talk_title.configure(bg=p["surface"], fg=p["text"])
+        self.talk_status.configure(bg=p["surface"], fg=p["text_muted"])
+        self.talk_orb.configure(bg=p["surface"], fg=p["accent"])
+        self.talk_orb_frame.configure(bg=p["surface"])
+        self.talk_mic_btn.configure(bg=p["surface"])
+        self.talk_mic_btn.itemconfigure(
+            self.talk_mic_circle,
+            fill=p["muted"] if getattr(self, "talk_mic_disabled", False) else p["accent"],
+        )
+        self.talk_mic_btn.itemconfigure(self.talk_mic_text, fill=p["accent_text"])
+        self.talk_text.configure(bg=p["surface"], fg=p["text"])
+        self.talk_input.configure(bg=p["surface"], fg=p["text"], insertbackground=p["text"], highlightbackground=p["border"])
 
         # Text widget tags
         self.chat_text.tag_configure("user_label", foreground=p["accent"], font=("Segoe UI", 9, "bold"), spacing1=10)
@@ -660,6 +772,9 @@ class GemmaDesktopApp:
         self.chat_text.tag_configure("notice", background=p["accent_soft"], foreground=p["accent"], font=("Segoe UI", 9), lmargin1=10, lmargin2=10, spacing1=3, spacing3=3)
         self.chat_text.tag_configure("error_msg", background=p["danger_bg"], foreground=p["danger"], font=("Segoe UI", 9, "bold"), lmargin1=10, lmargin2=10, spacing1=4, spacing3=4)
         self.chat_text.tag_configure("meta_footer", foreground=p["text_muted"], font=("Segoe UI", 8), lmargin1=6, spacing3=8)
+        self.talk_text.tag_configure("talk_label", foreground=p["accent"], font=("Segoe UI", 9, "bold"), spacing1=8)
+        self.talk_text.tag_configure("talk_user", background=p["user_bg"], foreground=p["text"], lmargin1=8, lmargin2=8, rmargin=8)
+        self.talk_text.tag_configure("talk_body", foreground=p["text"], lmargin1=6, lmargin2=6, spacing1=2, spacing3=4)
 
     # --- Initial State ------------------------------------------------------
     def _populate_initial_state(self) -> None:
@@ -670,6 +785,8 @@ class GemmaDesktopApp:
         if not self.voice.stt_available():
             self.mic_btn.configure(state="disabled")
             self.mic_btn.configure(text="Mic unavailable")
+            self._set_talk_mic_disabled(True)
+            self._set_talk_mic_text("\u25cf")
         if not self.voice.tts_available():
             self.voice_enabled = False
             self.voice_btn.configure(text="Voice unavailable", state="disabled")
@@ -778,6 +895,138 @@ class GemmaDesktopApp:
             self.voice.stop_speaking()
             self.backend.cancel_message()
 
+    def _toggle_talk(self) -> None:
+        if self._talk_visible:
+            if self.voice.is_listening():
+                self.voice.stop_listening()
+            self.voice.stop_speaking()
+            if getattr(self, "_talk_speech_after_id", None) is not None:
+                self.root.after_cancel(self._talk_speech_after_id)
+                self._talk_speech_after_id = None
+            self.talk_pane.grid_remove()
+            self.paned.grid(row=2, column=0, sticky="nsew")
+            self.banner.grid_forget()
+            if getattr(self, "_ollama_banner_visible", False):
+                self.banner.grid(row=1, column=0, sticky="ew")
+            self._talk_visible = False
+            self.talk_btn.configure(text="Talk")
+            self._set_talk_mic_text("\u25cf")
+            self.title_lbl.configure(text="Gemma Notes")
+            self.voice_btn.pack(side="left", padx=4)
+            self.ctx_btn.pack(side="left", padx=4)
+            self.settings_btn.pack(side="left", padx=4)
+            self.theme_btn.pack(side="left", padx=4)
+            self.reset_btn.pack(side="left", padx=(4, 0))
+            return
+        self.paned.grid_remove()
+        self.talk_pane.grid(row=2, column=0, sticky="nsew")
+        self.talk_pane.configure(width=1180)
+        self.banner.grid_forget()
+        self.talk_status.configure(text="Ready")
+        self.talk_orb.configure(text="\u25cf")
+        self._talk_visible = True
+        self.talk_btn.configure(text="Close Talk")
+        self.title_lbl.configure(text="AI Talk")
+        self.voice_btn.pack_forget()
+        self.ctx_btn.pack_forget()
+        self.settings_btn.pack_forget()
+        self.theme_btn.pack_forget()
+        self.reset_btn.pack_forget()
+        self.talk_input.focus_set()
+
+    def _set_talk_mic_text(self, text: str) -> None:
+        self.talk_mic_btn.itemconfigure(self.talk_mic_text, text=text)
+
+    def _set_talk_mic_disabled(self, disabled: bool) -> None:
+        self.talk_mic_disabled = disabled
+        p = PALETTES[self.theme]
+        fill = p["muted"] if disabled else p["accent"]
+        self.talk_mic_btn.itemconfigure(self.talk_mic_circle, fill=fill)
+        self.talk_mic_btn.configure(cursor="arrow" if disabled else "hand2")
+
+    def _set_talk_mode(self, detailed: bool) -> None:
+        self._talk_detailed = detailed
+        if detailed:
+            self.talk_detailed_btn.configure(text="Detailed *")
+            self.talk_concise_btn.configure(text="Concise")
+        else:
+            self.talk_concise_btn.configure(text="Concise *")
+            self.talk_detailed_btn.configure(text="Detailed")
+
+    def _append_talk_text(self, text: str, tag: str = "talk_body") -> None:
+        self.talk_text.configure(state="normal")
+        self.talk_text.insert("end", text, tag)
+        self.talk_text.see("end")
+        self.talk_text.configure(state="disabled")
+
+    def _append_talk_message(self, role: str, text: str) -> None:
+        label = "You" if role == "user" else "Gemma"
+        self._append_talk_text(f"{label}\n", "talk_label")
+        self._append_talk_text(f"{text}\n\n", "talk_user" if role == "user" else "talk_body")
+
+    def _toggle_talk_mic(self) -> None:
+        if getattr(self, "talk_mic_disabled", False):
+            return
+        if self.voice.is_listening():
+            self.voice.stop_listening()
+            self._set_talk_mic_text("\u25cf")
+            return
+        if not self.voice.stt_available():
+            self.talk_status.configure(text="Voice input unavailable")
+            return
+        if not self.voice.start_listening(self._on_talk_voice_text, self._on_talk_voice_error):
+            return
+        self._set_talk_mic_text("\u25a0")
+        self.talk_status.configure(text="Listening...")
+        self.talk_orb.configure(text="\u25ce")
+
+    def _on_talk_voice_text(self, text: str) -> None:
+        def apply() -> None:
+            if self._talk_busy:
+                return
+            self._set_talk_mic_text("\u25cf")
+            self.voice.stop_listening()
+            self._send_talk_text(text)
+        self.root.after(0, apply)
+
+    def _on_talk_voice_error(self, message: str) -> None:
+        def apply() -> None:
+            self._set_talk_mic_text("\u25cf")
+            self.talk_status.configure(text=message)
+            self.talk_orb.configure(text="\u25cf")
+        self.root.after(0, apply)
+
+    def _on_talk_enter(self, event: tk.Event) -> str:
+        if not (event.state & 0x1):
+            self._on_talk_send()
+            return "break"
+        return None
+
+    def _on_talk_send(self) -> None:
+        text = self.talk_input.get("1.0", "end").strip()
+        self.talk_input.delete("1.0", "end")
+        self._send_talk_text(text)
+
+    def _send_talk_text(self, text: str) -> None:
+        text = text.strip()
+        if not text or self._talk_busy:
+            return
+        prompt = text
+        if self._talk_detailed:
+            prompt = f"{text}\nPlease explain in detail."
+        else:
+            prompt = f"{text}\nAnswer briefly and directly in 1-3 short sentences."
+
+        self._talk_busy = True
+        self._talk_reply_text = ""
+        self._talk_voice_streamed = False
+        self.talk_status.configure(text="Thinking...")
+        self.talk_orb.configure(text="\u25cc")
+        self._append_talk_message("user", text)
+        self._append_talk_text("Gemma\n", "talk_label")
+        self._set_streaming(True)
+        self.backend.send_message(prompt)
+
     def _toggle_voice(self) -> None:
         if not self.voice.tts_available():
             return
@@ -802,7 +1051,10 @@ class GemmaDesktopApp:
 
     def _on_voice_text(self, text: str) -> None:
         def apply() -> None:
-            self.mic_btn.configure(text="Mic")
+            if self.voice.is_listening():
+                self.mic_btn.configure(text="Listening...")
+            else:
+                self.mic_btn.configure(text="Mic")
             current = self.input_text.get("1.0", "end").strip()
             combined = f"{current} {text}".strip()
             self.input_text.configure(state="normal")
@@ -1032,37 +1284,86 @@ class GemmaDesktopApp:
                 self.status_dot.configure(fg=p["danger"])
                 self.banner_lbl.configure(text="Ollama is offline. Click 'Start Ollama' or open the Ollama app, then Recheck.")
                 self.start_ollama_btn.pack(side="right", padx=(0, 6))
-                self.banner.grid(row=1, column=0, sticky="ew")
+                self._ollama_banner_visible = True
+                if not getattr(self, "_talk_visible", False):
+                    self.banner.grid(row=1, column=0, sticky="ew")
             elif not payload["model_installed"]:
                 self.status_dot.configure(fg=p["danger"])
                 self.banner_lbl.configure(text=f"Model '{payload['model']}' not installed. Run: ollama pull {payload['model']}")
                 self.start_ollama_btn.pack_forget()
-                self.banner.grid(row=1, column=0, sticky="ew")
+                self._ollama_banner_visible = True
+                if not getattr(self, "_talk_visible", False):
+                    self.banner.grid(row=1, column=0, sticky="ew")
             else:
                 self.status_dot.configure(fg=p["online"])
+                self._ollama_banner_visible = False
                 self.banner.grid_forget()
 
         elif kind == "chat_token":
             self._streamed_any_token = True
+            if getattr(self, "_talk_busy", False):
+                self._talk_reply_text += payload
+                self._append_talk_text(payload, "talk_body")
+                self.talk_status.configure(text="Answering...")
+                self.talk_orb.configure(text="\u25cc")
+                return
             self._append_assistant_chunk(payload)
             if self.voice_enabled:
                 self._voice_streamed = True
                 self.voice.speak_chunk(payload)
 
         elif kind == "chat_tool_call":
+            if getattr(self, "_talk_busy", False):
+                self._append_talk_text(f"[tool] {payload['name']}\n", "talk_body")
+                return
             if self._streamed_any_token:
                 self._append_chat_text("\n", "assistant_body")
                 self._streamed_any_token = False
             self._append_tool_line(f"[tool] {payload['name']}({json.dumps(payload['arguments'], ensure_ascii=False)})")
 
         elif kind == "chat_tool_result":
+            if getattr(self, "_talk_busy", False):
+                return
             first = (payload.get("result") or "").splitlines()[0] if payload.get("result") else ""
             self._append_tool_line(f"  [result] {first[:140]}")
 
         elif kind == "chat_notice":
+            if getattr(self, "_talk_busy", False):
+                self._append_talk_text(f"[{payload}]\n", "talk_body")
+                return
             self._append_chat_text(f"[{payload}]\n", "notice")
 
         elif kind == "chat_done":
+            if getattr(self, "_talk_busy", False):
+                if not self._talk_reply_text and payload.get("reply"):
+                    self._append_talk_text(payload["reply"], "talk_body")
+                self._append_talk_text("\n", "talk_body")
+                if self.voice_enabled and payload.get("reply"):
+                    self.voice.speak(payload["reply"])
+                    self.talk_status.configure(text="Speaking...")
+                    self.talk_orb.configure(text="\u25c9")
+                    word_count = len(payload["reply"].split())
+                    speaking_ms = max(3000, int(word_count / 2.5 * 1000))
+                    if getattr(self, "_talk_speech_after_id", None) is not None:
+                        self.root.after_cancel(self._talk_speech_after_id)
+                    self._talk_speech_after_id = self.root.after(
+                        speaking_ms,
+                        lambda: (
+                            self.talk_status.configure(text="Ready"),
+                            self.talk_orb.configure(text="\u25cf"),
+                            setattr(self, "_talk_speech_after_id", None),
+                        ),
+                    )
+                else:
+                    self.talk_status.configure(text="Ready")
+                    self.talk_orb.configure(text="\u25cf")
+                ctx = payload.get("context", {})
+                self._update_context_ui(ctx)
+                self._talk_busy = False
+                self._set_streaming(False)
+                if payload.get("used_tools"):
+                    self._refresh_notes()
+                return
             if not self._streamed_any_token and payload.get("reply"):
                 self._append_assistant_chunk(payload["reply"])
             if self.voice_enabled and payload.get("reply"):
@@ -1082,11 +1383,25 @@ class GemmaDesktopApp:
                 self._refresh_notes()
 
         elif kind == "chat_cancelled":
+            if getattr(self, "_talk_busy", False):
+                self._append_talk_text("\n[Stopped]\n", "talk_body")
+                self._talk_busy = False
+                self.talk_status.configure(text="Stopped")
+                self.talk_orb.configure(text="\u25cf")
+                self._set_streaming(False)
+                return
             self._append_chat_text("\n[Generation stopped]\n\n", "notice")
             self._update_context_ui(payload.get("context", {}))
             self._set_streaming(False)
 
         elif kind == "chat_error":
+            if getattr(self, "_talk_busy", False):
+                self._append_talk_text(f"\n[Error] {payload}\n", "talk_body")
+                self._talk_busy = False
+                self.talk_status.configure(text="Error")
+                self.talk_orb.configure(text="\u25cf")
+                self._set_streaming(False)
+                return
             self._append_chat_text(f"\n[Error] {payload}\n\n", "error_msg")
             self._set_streaming(False)
 

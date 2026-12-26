@@ -15,6 +15,9 @@
     voiceEnabled: localStorage.getItem("gemma_voice_enabled") === "true",
     recognition: null,
     listening: false,
+    recognitionManualStop: false,
+    voiceFinalText: "",
+    voiceInterimText: "",
     voiceBaseText: "",
     speechBuffer: "",
     streamedSpeech: false,
@@ -132,27 +135,54 @@
     }
 
     state.recognition = new Recognition();
-    state.recognition.continuous = false;
+    state.recognition.continuous = true;
     state.recognition.interimResults = true;
-    state.recognition.lang = "en-US";
+    state.recognition.lang = localStorage.getItem("gemma_voice_lang") || navigator.language || "en-US";
+    state.recognition.maxAlternatives = 3;
 
     state.recognition.onstart = () => {
       state.voiceBaseText = $("chat-input").value.trim();
+      state.voiceFinalText = "";
+      state.voiceInterimText = "";
       setListening(true);
     };
-    state.recognition.onend = () => setListening(false);
+    state.recognition.onend = () => {
+      if (state.recognitionManualStop) {
+        setListening(false);
+        return;
+      }
+      try {
+        state.recognition.start();
+      } catch (_) {
+        setListening(false);
+      }
+    };
     state.recognition.onerror = (event) => {
+      if (["aborted", "no-speech"].includes(event.error)) return;
+      state.recognitionManualStop = true;
       setListening(false);
       if (event.error !== "aborted" && event.error !== "no-speech") {
         $("chat-input").placeholder = `Voice input unavailable: ${event.error}`;
       }
     };
     state.recognition.onresult = (event) => {
-      let transcript = "";
+      let finalTranscript = "";
+      let interimTranscript = "";
       for (let i = event.resultIndex; i < event.results.length; i++) {
-        transcript += event.results[i][0].transcript;
+        const result = event.results[i];
+        const transcript = result[0] ? result[0].transcript : "";
+        if (result.isFinal) {
+          finalTranscript += `${transcript} `;
+        } else {
+          interimTranscript += `${transcript} `;
+        }
       }
-      $("chat-input").value = [state.voiceBaseText, transcript.trim()].filter(Boolean).join(" ");
+      if (finalTranscript.trim()) {
+        state.voiceFinalText = [state.voiceFinalText, finalTranscript.trim()].filter(Boolean).join(" ");
+      }
+      state.voiceInterimText = interimTranscript.trim();
+      const transcript = [state.voiceFinalText, state.voiceInterimText].filter(Boolean).join(" ");
+      $("chat-input").value = [state.voiceBaseText, transcript].filter(Boolean).join(" ");
       $("chat-input").style.height = "auto";
       $("chat-input").style.height = `${Math.min($("chat-input").scrollHeight, 160)}px`;
     };
@@ -825,9 +855,11 @@
   $("mic-btn").addEventListener("click", () => {
     if (!state.recognition) return;
     if (state.listening) {
+      state.recognitionManualStop = true;
       state.recognition.stop();
     } else {
       try {
+        state.recognitionManualStop = false;
         state.recognition.start();
       } catch (_) {
         setListening(false);

@@ -2,6 +2,7 @@ import queue
 import sqlite3
 import time
 import tkinter as tk
+import io
 
 import pytest
 
@@ -89,6 +90,14 @@ def test_desktop_gui_smoke(tmp_path):
         app._toggle_theme()
         app._open_settings()
         root.update()
+        app._toggle_talk()
+        root.update()
+        assert app._talk_visible is True
+        assert app.talk_pane.grid_info()["row"] == 2
+        assert app.talk_mic_btn.winfo_parent() == str(app.talk_orb_frame)
+        app._toggle_talk()
+        root.update()
+        assert app._talk_visible is False
         app._submit_text("hi")
         for _ in range(80):
             root.update()
@@ -114,7 +123,7 @@ def test_voice_speak_chunk_starts_before_a_full_sentence(monkeypatch):
     monkeypatch.setattr(voice, "speak", spoken.append)
 
     voice.speak_chunk("These words arrive while the model")
-    assert spoken == []
+    assert spoken == ["These words arrive while the"]
 
     voice.speak_chunk(" is still writing the answer and will")
     assert len(spoken) >= 1
@@ -126,3 +135,33 @@ def test_voice_speak_chunk_starts_before_a_full_sentence(monkeypatch):
     voice.stop_listening()
     voice.stop_speaking()
     voice.speak("")
+
+
+def test_voice_listening_streams_each_recognized_phrase(monkeypatch):
+    import assistant.voice as voice_module
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdout = io.StringIO("remember to buy milk\ncall the office\n")
+            self.stderr = io.StringIO("")
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(voice_module, "_ps_command", lambda _script: ["powershell"])
+    monkeypatch.setattr(voice_module.subprocess, "Popen", lambda *args, **kwargs: FakeProcess())
+
+    voice = VoiceController()
+    texts = []
+    errors = []
+    voice._listen(texts.append, errors.append)
+
+    assert texts == ["remember to buy milk", "call the office"]
+    assert errors == []
+
+
+def test_voice_text_cleanup_removes_repeated_ngrams():
+    from assistant.voice import _clean_voice_text
+
+    assert _clean_voice_text("hello hello") == "hello"
+    assert _clean_voice_text("can you help me can you help me") == "can you help me"
